@@ -1,4 +1,5 @@
 import { answer, confirmTurn, createGame, currentTeam, endTurn, roundOf, startTurn, toggleResult, winners } from './game.js'
+import { createTilt } from './tilt.js'
 import { CATEGORIES } from './words.js'
 
 const app = document.getElementById('app')
@@ -7,14 +8,15 @@ const MIN_TEAMS = 2
 const KEY = 'charades'
 
 const defaults = {
-  setup: { teams: ['Team 1', 'Team 2'], seconds: 60, rounds: 3, cats: CATEGORIES.map((c) => c.id) },
+  setup: { teams: ['Team 1', 'Team 2'], seconds: 60, rounds: 3, mode: 'hand', cats: CATEGORIES.map((c) => c.id) },
   seen: [],
   game: null,
 }
 
 function load() {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY)) }
+    const saved = JSON.parse(localStorage.getItem(KEY))
+    return { ...defaults, ...saved, setup: { ...defaults.setup, ...saved?.setup } }
   } catch {
     return defaults
   }
@@ -23,6 +25,8 @@ function load() {
 let { setup, seen, game } = load()
 let paused = game?.phase === 'playing' // a reload mid-turn comes back paused
 let deadline = 0
+let leadUntil = 0 // forehead mode: time to raise the phone before the word shows
+let flash = null // result shown after a tilt, until the phone is upright again
 let lastTick = 0
 
 function save() {
@@ -34,6 +38,8 @@ function save() {
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const forehead = () => setup.mode === 'forehead'
+const clockText = (s) => (s < 60 ? `${s}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`)
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const teamStyle = (i) => `style="--team:${COLORS[i % COLORS.length]}"`
 
@@ -72,35 +78,83 @@ async function keepAwake(on) {
 
 // ---------- clock ----------
 
-const running = () => game?.phase === 'playing' && !paused
+const running = () => game?.phase === 'playing' && !paused && !leadUntil
 
 function resume() {
   paused = false
-  deadline = Date.now() + game.remaining
+  flash = null
   lastTick = 0
   keepAwake(true)
+  if (forehead()) leadUntil = Date.now() + 4000
+  else deadline = Date.now() + game.remaining
 }
 
 function pause() {
-  if (!running()) return
-  game = { ...game, remaining: Math.max(0, deadline - Date.now()) }
+  if (game?.phase !== 'playing' || paused) return
+  if (running()) game = { ...game, remaining: Math.max(0, deadline - Date.now()) }
   paused = true
+  leadUntil = 0
   keepAwake(false)
   save()
   render()
 }
+
+function tickLead() {
+  const secs = Math.ceil((leadUntil - Date.now()) / 1000)
+  if (secs > 0) {
+    if (secs !== lastTick) beep(440, 90)
+    lastTick = secs
+    app.querySelector('.lead').textContent = secs
+    return
+  }
+  leadUntil = 0
+  lastTick = 0
+  deadline = Date.now() + game.remaining
+  tilt = createTilt()
+  beep(880, 250)
+  render()
+}
+
+// ---------- tilt ----------
+
+let tilt = createTilt()
+let motionDenied = false
+
+async function askForMotion() {
+  // iPhones ask the player for permission, and only from a tap.
+  try {
+    const answer = await window.DeviceOrientationEvent?.requestPermission?.()
+    motionDenied = answer === 'denied'
+  } catch {
+    motionDenied = true
+  }
+}
+
+window.addEventListener('deviceorientation', (e) => {
+  if (!forehead() || !running() || e.beta === null || e.gamma === null) return
+  const { action, ready } = tilt(e.beta, e.gamma)
+  if (action) {
+    flash = action
+    navigator.vibrate?.(80)
+    actions[action]()
+  } else if (flash && ready) {
+    flash = null
+    render()
+  }
+})
 
 function paintClock() {
   const left = Math.max(0, running() ? deadline - Date.now() : game.remaining)
   const secs = Math.ceil(left / 1000)
   const time = app.querySelector('time')
   if (!time) return
-  time.textContent = secs
+  time.textContent = clockText(secs)
   app.querySelector('.bar i').style.transform = `scaleX(${left / (game.seconds * 1000)})`
   app.querySelector('.clock').classList.toggle('urgent', secs <= 10)
 }
 
 setInterval(() => {
+  if (leadUntil) return tickLead()
   if (!running()) return
   const left = deadline - Date.now()
   if (left <= 0) {
@@ -125,6 +179,8 @@ window.addEventListener('pagehide', pause)
 const option = (type, name, value, label, checked) =>
   `<label><input type="${type}" name="${name}" value="${value}" id="${name}-${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`
 
+const duration = (s) => (s < 60 ? `${s} sec` : `${clockText(s)} min`)
+
 function setupScreen() {
   return `
     <header>
@@ -144,8 +200,21 @@ function setupScreen() {
       ${setup.teams.length < COLORS.length ? '<button class="quiet" id="add" data-act="add">Add a team</button>' : ''}
     </section>
     <fieldset>
-      <legend>Time per turn</legend>
-      <div class="options">${[30, 60, 90, 120].map((s) => option('radio', 'seconds', s, `${s}s`, s === setup.seconds)).join('')}</div>
+      <legend>How to play</legend>
+      <div class="options">
+        ${option('radio', 'mode', 'hand', 'Actor holds phone', !forehead())}
+        ${option('radio', 'mode', 'forehead', 'Phone on forehead', forehead())}
+      </div>
+      <p class="dim hint">${forehead()
+        ? 'The guesser holds the phone to their forehead and the team acts. Tilt down for correct, up to pass.'
+        : 'The actor reads the word and taps a button. The team guesses.'}</p>
+    </fieldset>
+    <fieldset>
+      <legend><label for="seconds">Time per turn</label></legend>
+      <div class="slider">
+        <input type="range" id="seconds" name="seconds" min="30" max="300" step="15" value="${setup.seconds}" aria-valuetext="${clockText(setup.seconds)}">
+        <output for="seconds">${duration(setup.seconds)}</output>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Turns per team</legend>
@@ -171,31 +240,39 @@ function readyScreen() {
     <p class="dim">Turn ${roundOf(game)} of ${game.rounds}</p>
     <div class="card" ${teamStyle(game.turn % game.teams.length)}>
       <h1 tabindex="-1">${esc(currentTeam(game).name)}</h1>
-      <p>Pick an actor and hand them the phone. Nobody else on the team should see the screen.</p>
+      <p>${forehead()
+        ? 'Pick a guesser. They hold the phone upright on their forehead, screen facing the team. Tilt down for correct, up to pass.'
+        : 'Pick an actor and hand them the phone. Nobody else on the team should see the screen.'}</p>
     </div>
     ${scoreList(game.teams)}
     <div class="foot">
-      <button class="primary" data-act="go">I'm the actor, start the clock</button>
+      <button class="primary" data-act="go">${forehead() ? "I'm the guesser, get ready" : "I'm the actor, start the clock"}</button>
       <button class="quiet" data-act="quit">Quit game</button>
     </div>`
 }
 
+function cardBody() {
+  if (paused) return '<h1 tabindex="-1">Paused</h1><p>The word is hidden until you carry on.</p>'
+  if (leadUntil) return '<h1 tabindex="-1">Phone on forehead</h1><p class="score lead"></p>'
+  if (flash) return `<h1 class="word" tabindex="-1">${flash === 'got' ? 'Correct' : 'Pass'}</h1><p>Hold the phone upright for the next word.</p>`
+  const long = game.word.length > 14 || game.word.split(' ').some((w) => w.length > 8)
+  return `<h1 class="word ${long ? 'long' : ''}" tabindex="-1">${esc(game.word)}</h1>
+    ${forehead() && motionDenied ? '<p>Tilt is off because motion access was refused. Use the buttons.</p>' : ''}`
+}
+
 function playScreen() {
   const team = teamStyle(game.turn % game.teams.length)
-  const long = game.word.length > 14 || game.word.split(' ').some((w) => w.length > 8)
   return `
     <div class="clock" ${team}><time role="timer"></time><div class="bar"><i></i></div>
       ${paused ? '' : '<button class="quiet" data-act="pause">Pause</button>'}
     </div>
-    <div class="card" ${team}>
+    <div class="card ${!paused && !leadUntil && flash ? flash : ''}" ${team}>
       <span class="who">${esc(currentTeam(game).name)}</span>
-      ${paused
-        ? '<h1 tabindex="-1">Paused</h1><p>The word is hidden until you carry on.</p>'
-        : `<h1 class="word ${long ? 'long' : ''}" tabindex="-1">${esc(game.word)}</h1>`}
+      ${cardBody()}
     </div>
     ${paused
       ? '<div class="foot"><button class="primary" data-act="resume">Carry on</button><button class="quiet" data-act="quit">Quit game</button></div>'
-      : '<div class="answers"><button data-act="skip">Skip</button><button class="got" data-act="got">Got it</button></div>'}`
+      : leadUntil ? '' : `<div class="answers"><button data-act="skip" ${flash ? 'disabled' : ''}>Skip</button><button class="got" data-act="got" ${flash ? 'disabled' : ''}>Got it</button></div>`}`
 }
 
 function reviewScreen() {
@@ -246,7 +323,10 @@ function update(next) {
   game = next
   save()
   render()
-  if (newScreen) window.scrollTo(0, 0)
+  if (newScreen) {
+    flash = null
+    window.scrollTo(0, 0)
+  }
 }
 
 // ---------- input ----------
@@ -271,17 +351,19 @@ const actions = {
   new: newGame,
   setup: () => update(null),
   quit: () => confirm('Quit this game? The scores will be lost.') && update(null),
-  go() {
+  async go() {
     unlockAudio()
-    const next = startTurn(game)
-    paused = false
-    deadline = Date.now() + next.remaining
-    update(next)
+    if (forehead()) await askForMotion()
+    if (game?.phase !== 'ready') return // double tap while the permission prompt was up
+    update(startTurn(game))
     resume()
+    render()
   },
   pause,
-  resume() {
+  async resume() {
     unlockAudio()
+    if (forehead()) await askForMotion()
+    if (!paused) return
     resume()
     render()
   },
@@ -310,12 +392,19 @@ app.addEventListener('input', (e) => {
   else if (name === 'cats') {
     setup.cats = [...app.querySelectorAll('[name=cats]:checked')].map((c) => c.value)
     render()
+  } else if (name === 'mode') {
+    setup.mode = value
+    render()
   } else setup[name] = Number(value)
+  if (name === 'seconds') {
+    app.querySelector('output').textContent = duration(setup.seconds)
+    e.target.setAttribute('aria-valuetext', clockText(setup.seconds))
+  }
   save()
 })
 
 document.addEventListener('keydown', (e) => {
-  if (!running() || e.repeat) return
+  if (!running() || flash || e.repeat) return
   if (e.key === 'ArrowRight') actions.got()
   if (e.key === 'ArrowLeft') actions.skip()
 })

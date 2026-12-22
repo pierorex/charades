@@ -47,6 +47,10 @@ button:disabled { opacity: .4; cursor: default; }
 .options span { display: block; padding: .625rem .875rem; text-align: center; border: 2px solid var(--line); border-radius: .5rem; }
 .options input:checked + span { background: var(--silver); border-color: var(--silver); color: var(--ink); font-weight: 500; }
 .options input:focus-visible + span { outline: 3px solid var(--silver); outline-offset: 3px; }
+.hint { margin-top: .625rem; }
+.slider { display: flex; align-items: center; gap: 1rem; }
+.slider input { flex: 1; min-width: 0; height: 2.75rem; accent-color: var(--silver); touch-action: pan-y; }
+.slider output { min-width: 5.5rem; text-align: right; font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .error { color: #ff9aa8; }
 
 /* Title card: double silver frame */
@@ -57,6 +61,10 @@ button:disabled { opacity: .4; cursor: default; }
 .card .who { background: var(--team); color: #fff; padding: .25rem .875rem; border-radius: .25rem; font-weight: 600; overflow-wrap: anywhere; }
 .word { font-size: clamp(2.25rem, 12vw, 4.25rem); overflow-wrap: break-word; max-width: 100%; }
 .word.long { font-size: clamp(1.75rem, 8.8vw, 3.25rem); }
+
+.card.got { background: #1d7f52; }
+.card.skip { background: #9a4d0a; }
+.card .lead { font-size: 4.5rem; }
 
 .clock { display: flex; align-items: center; gap: 1rem; }
 .clock time { font-size: 2.5rem; font-weight: 600; line-height: 1; min-width: 3.25rem; font-variant-numeric: tabular-nums; }
@@ -81,8 +89,8 @@ button:disabled { opacity: .4; cursor: default; }
 
 /* Phone held sideways: keep the word and both buttons on screen */
 @media (orientation: landscape) and (max-height: 30rem) {
-  #app:has(.answers) { max-width: none; gap: .75rem; }
-  #app:has(.answers) .card { min-height: 0; padding: 1rem; }
-  #app:has(.answers) .word { font-size: clamp(1.75rem, 7vw, 3.5rem); }
+  #app:has(.clock) { max-width: none; gap: .75rem; }
+  #app:has(.clock) .card { min-height: 0; padding: 1rem; }
+  #app:has(.clock) .word { font-size: clamp(1.75rem, 7vw, 3.5rem); }
   .answers button { min-height: 3.75rem; }
 }
